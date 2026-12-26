@@ -120,7 +120,7 @@ powershell -ExecutionPolicy Bypass -File .\build.ps1
 
 [MIT](LICENSE)
 
-> 本项目为免费开源项目，采用 MIT 许可；倡导免费传播，请勿收费传播、倒卖或商业转售。
+> 本项目为免费开源项目，采用 MIT 许可；倡导免费传播，不支持收费传播、倒卖或商业转售。
 
 ---
 
@@ -246,4 +246,4 @@ Source files:
 
 [MIT](LICENSE)
 
-> This is a free and open-source project under the MIT License. We encourage free sharing and kindly ask you not to charge for redistribution, resell, or commercially resell it.
+> This is a free and open-source project under the MIT License. We advocate free sharing and do not support charging for redistribution, resale, or commercial resale.
