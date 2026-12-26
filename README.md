@@ -8,7 +8,7 @@
 
 ![界面截图](screenshot.png)
 
-> 截图中的局域网 IP 已打码。
+> 截图为干净示例配置（未填写地址、未连接设备）。
 
 ![主题编辑器](theme-editor.png)
 
@@ -120,7 +120,7 @@ powershell -ExecutionPolicy Bypass -File .\build.ps1
 
 [MIT](LICENSE)
 
-> 本项目为免费开源项目，禁止任何形式的收费传播、倒卖或商业转售。
+> 本项目为免费开源项目，采用 MIT 许可；倡导免费传播，请勿收费传播、倒卖或商业转售。
 
 ---
 
@@ -134,7 +134,7 @@ A graphical launcher for [scrcpy](https://github.com/Genymobile/scrcpy) on Windo
 
 ![Screenshot](screenshot.png)
 
-> The LAN IP in the screenshot has been masked.
+> Screenshot uses a clean sample configuration (no address entered, no device connected).
 
 ![Theme editor](theme-editor.png)
 
@@ -246,4 +246,4 @@ Source files:
 
 [MIT](LICENSE)
 
-> This is a free and open-source project. Charging for redistribution, reselling or any other commercial resale is strictly prohibited.
+> This is a free and open-source project under the MIT License. We encourage free sharing and kindly ask you not to charge for redistribution, resell, or commercially resell it.
