@@ -1,5 +1,9 @@
 # ScrcpyLauncher Lite · scrcpy 控制台（精简版）
 
+简体中文 | [English](#en)
+
+<a id="zh"></a>
+
 一个给 Windows 用的 [scrcpy](https://github.com/Genymobile/scrcpy) 图形启动器，**精简版**面向想自己改代码加功能的用户：只有 5 个 C# 源文件，主题系统只有 11 个基础色，点右上角调色盘循环切换四套预设主题。
 
 ![界面截图](screenshot.png)
@@ -92,8 +96,124 @@ powershell -ExecutionPolicy Bypass -File .\build.ps1
 - 自动探测需要手机已解锁并授权过本机调试；路由器跨 AP 隔离时请用同一热点或 USB 直连
 - 本启动器只负责界面和启停 scrcpy；Android 12 等旧系统的音频转发限制与完整版相同
 
+## 作者
+
+- **Koulikeegg**：项目作者、维护者
+- **克劳德**（AI 编程助手）：共同作者，负责启动器代码的编写与维护
+
 ## 许可
 
 [MIT](LICENSE)
 
 > 本项目为免费开源项目，禁止任何形式的收费传播、倒卖或商业转售。
+
+---
+
+<a id="en"></a>
+
+# ScrcpyLauncher Lite · scrcpy Console (Lite Edition)
+
+[简体中文](#zh) | English
+
+A graphical launcher for [scrcpy](https://github.com/Genymobile/scrcpy) on Windows. The **Lite edition** is aimed at users who want to read and modify the code themselves: it has only 5 C# source files, a theme system of just 11 base colors, and the palette icon in the top-right corner cycles through four preset themes.
+
+![Screenshot](screenshot.png)
+
+> The LAN IP in the screenshot has been masked.
+
+## Differences from the Full Edition
+
+- No "Theme & Background" editor, no 60 per-part custom colors, no custom background image / dim / card opacity
+- Keeps the four preset themes (Midnight / Aurora / Sunset / Sakura); the 11 hex color values in `config.ini` can be edited by hand
+- Everything else matches the Full edition: wireless/USB, port auto-detection, UHID direct keyboard input, four quality presets, turn screen off / stay awake / always on top / read-only, single instance, start/stop/take over mirroring
+
+## Features
+
+- **Wireless debugging / direct USB** — switch with one click
+- **Automatic wireless port discovery**: scans phone ports 30000–61000 to find the changing wireless debugging port automatically (about 5–20 seconds)
+- **Manual address input**: paste the `IP:port` shown on the phone's "Wireless debugging" page
+- **Mirroring options**: turn screen off (`--turn-screen-off`), stay awake (`--stay-awake`), always on top (`--always-on-top`), read-only (`--no-control`)
+- **Direct typing with the PC keyboard**: enable it to use `--keyboard=uhid`; together with the phone setting `settings put secure show_ime_with_hard_keyboard 0`, tapping an input field does not pop up the on-screen keyboard
+- **Four quality presets**: Smooth 720p/30fps/2M, Balanced 1080p/60fps/8M, HD 1600p/60fps/12M, Original 20M
+- **Four preset themes** + 11 hex colors that can be edited by hand
+- **Single instance**, closing the launcher does not stop mirroring, reopening takes it over via `mirror.pid`
+
+## Requirements
+
+- Windows 10 / 11 x64, .NET Framework 4.x (built into Windows)
+- [scrcpy](https://github.com/Genymobile/scrcpy/releases) 5.1 (including `adb.exe` and `scrcpy-server`)
+- USB debugging enabled on the phone; wireless debugging requires Android 11+ and the phone and PC on the same LAN
+
+## Usage
+
+1. Extract scrcpy to `%USERPROFILE%\Tools\scrcpy` (or set the `SCRCPY_DIR` environment variable, or write `scrcpy_dir=` in `config.ini`)
+2. Run `ScrcpyLauncher.exe`
+3. Wireless debugging: on the phone open Developer options → Wireless debugging, paste the `IP:port` into the address box and click "Connect"; if the port changes, click "Detect"
+4. Pick your mirroring options and quality, then click "Start mirroring"; click "Stop mirroring" again while it is running
+5. The palette icon in the top-right corner cycles through the preset themes; the top-right `×` exits (a running mirroring window stays open)
+
+## Configuration
+
+On first run a `config.ini` is created next to the exe:
+
+```ini
+[general]
+mode=wifi
+scrcpy_dir=
+address=192.168.1.100:5555
+turn_screen_off=1
+stay_awake=1
+always_on_top=0
+no_control=0
+keyboard_uhid=0
+quality=1
+
+[theme]
+preset=midnight
+accent1=#5B8CFF
+accent2=#8B5CF6
+bg1=#111629
+bg2=#080B14
+panel=#171E31
+panel_hover=#1F2942
+border=#2A3552
+text=#F3F6FF
+subtext=#8E9BB8
+field=#0E1322
+track=#2A3350
+```
+
+`config.example.ini` is the complete example. Color changes take effect after a restart; clicking the palette overwrites hand-edited colors with the selected preset.
+
+## Building from source
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\build.ps1
+```
+
+Source files (5):
+
+| File | Purpose |
+|---|---|
+| `Program.cs` | Entry point, DPI initialization, single-instance mutex |
+| `LauncherForm.cs` | Main window layout, drawing, interaction, ADB/scrcpy start & stop |
+| `Controls.cs` | Custom-drawn controls: toggle chips, segmented selector, buttons, icon buttons |
+| `Theme.cs` | Four presets, 11 base colors, color token derivation, INI config read/write |
+| `PhoneOps.cs` | ADB calls, device resolution, wireless port scanning |
+| `app.manifest` / `app.ico` | DPI awareness manifest, application icon |
+
+## Known limitations
+
+- Auto discovery requires the phone to be unlocked and to have authorized debugging for this computer; if the router isolates clients across APs, use the same hotspot or a direct USB connection
+- The launcher only provides the UI and starts/stops scrcpy; audio forwarding limits on older systems such as Android 12 are the same as in the Full edition
+
+## Authors
+
+- **Koulikeegg** — project author and maintainer
+- **克劳德 (Claude)**, AI coding assistant — co-author, implementation and maintenance of the launcher code
+
+## License
+
+[MIT](LICENSE)
+
+> This is a free and open-source project. Charging for redistribution, reselling or any other commercial resale is strictly prohibited.
