@@ -471,6 +471,20 @@ namespace ScrcpyLauncher
                 using (SolidBrush b3 = new SolidBrush(Theme.C("status.success")))
                     g.FillEllipse(b3, cx - Ui.S(0.2f), cy + Ui.S(1.2f), d, d);
             }
+            else if (Kind == "files")
+            {
+                float dx = Ui.S(7.6f);
+                using (Pen p = new Pen(glyph, Ui.S(1.6f)))
+                {
+                    p.LineJoin = LineJoin.Round;
+                    p.StartCap = LineCap.Round; p.EndCap = LineCap.Round;
+                    using (GraphicsPath body = Draw.RoundRect(new RectangleF(cx - dx, cy - Ui.S(2.8f), dx * 2f, Ui.S(9.2f)), Ui.S(2f)))
+                        g.DrawPath(p, body);
+                    g.DrawLine(p, cx - dx + Ui.S(1.2f), cy - Ui.S(2.8f), cx - dx + Ui.S(1.2f), cy - Ui.S(5.2f));
+                    g.DrawLine(p, cx - dx + Ui.S(1.2f), cy - Ui.S(5.2f), cx - Ui.S(2.2f), cy - Ui.S(5.2f));
+                    g.DrawLine(p, cx - Ui.S(2.2f), cy - Ui.S(5.2f), cx + Ui.S(0.2f), cy - Ui.S(2.8f));
+                }
+            }
         }
     }
 }
