@@ -4,7 +4,7 @@
 
 <a id="zh"></a>
 
-一个给 Windows 用的 [scrcpy](https://github.com/Genymobile/scrcpy) 图形启动器：不用面对黑框命令行，点几下就能连接手机、投屏、换主题。
+一个**面向老旧 Android / 厂商自带投屏不好用的 Windows 轻量 [scrcpy](https://github.com/Genymobile/scrcpy) 启动器**：不用面对黑框命令行，点几下就能连接手机、投屏、换主题、传文件。
 
 ![界面截图](screenshot.png)
 
@@ -138,7 +138,7 @@ powershell -ExecutionPolicy Bypass -File .\build.ps1
 
 [简体中文](#zh) | English
 
-A graphical launcher for [scrcpy](https://github.com/Genymobile/scrcpy) on Windows: no black command-line window to deal with — just a few clicks to connect your phone, mirror its screen and change themes.
+A **lightweight Windows [scrcpy](https://github.com/Genymobile/scrcpy) launcher for older Android phones and devices whose built-in screen casting is unreliable**: no black command-line window to deal with — just a few clicks to connect your phone, mirror its screen, change themes and transfer files.
 
 ![Screenshot](screenshot.png)
 
