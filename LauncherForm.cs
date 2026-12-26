@@ -35,7 +35,7 @@ namespace ScrcpyLauncher
         SegmentedControl segConnect, segQuality;
         PillButton btnProbe, btnConnect;
         AccentButton btnLaunch;
-        IconButton btnPalette, btnMin, btnClose;
+        IconButton btnPalette, btnFiles, btnMin, btnClose;
         TextBox addressBox;
         ToolTip tips;
         Timer toastTimer;
@@ -161,6 +161,11 @@ namespace ScrcpyLauncher
             btnPalette.Bounds = new Rectangle(bx, Ui.S(22), bs, bs);
             btnPalette.Click += delegate { OpenThemeEditor(); };
             Controls.Add(btnPalette);
+            bx -= bs + Ui.S(4);
+            btnFiles = new IconButton("files");
+            btnFiles.Bounds = new Rectangle(bx, Ui.S(22), bs, bs);
+            btnFiles.Click += delegate { OpenFileTransfer(); };
+            Controls.Add(btnFiles);
 
             // connection mode
             segConnect = new SegmentedControl(new string[] { "无线调试", "USB 直连" });
@@ -251,6 +256,7 @@ namespace ScrcpyLauncher
             tips.InitialDelay = 260;
             tips.ReshowDelay = 120;
             tips.SetToolTip(btnPalette, "打开主题编辑：逐部件颜色 + 自定义背景图片");
+            tips.SetToolTip(btnFiles, "文件传输：发送文件到手机 Download，或从手机取回文件");
             tips.SetToolTip(btnMin, "最小化");
             tips.SetToolTip(btnClose, "退出启动器（正在运行的投屏窗口会保留）");
             tips.SetToolTip(chipScreenOff, "启动后立刻熄灭手机屏幕，电脑继续显示并可控（--turn-screen-off）");
@@ -367,6 +373,31 @@ namespace ScrcpyLauncher
             if (IsDisposed) return;
             ApplyTheme();
             SaveSettings();
+        }
+
+        public void OpenFileTransfer()
+        {
+            FileTransferForm dlg = new FileTransferForm(this);
+            dlg.ShowDialog(this);
+            if (IsDisposed) return;
+            ApplyTheme();
+        }
+
+        public string GetPreferredSerial()
+        {
+            try
+            {
+                if (mode == "usb")
+                {
+                    string usb = PhoneOps.FindUsbSerial();
+                    if (!string.IsNullOrEmpty(usb)) return usb;
+                }
+                string addr = PhoneOps.NormalizeAddress(addressBox != null ? addressBox.Text : "");
+                if (addr.Length > 0 && PhoneOps.IsDevice(addr)) return addr;
+                string first = PhoneOps.FirstDeviceSerial();
+                return first ?? "";
+            }
+            catch { return ""; }
         }
 
         void InvalidateFooter()
