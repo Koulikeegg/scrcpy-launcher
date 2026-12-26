@@ -4,7 +4,7 @@
 
 <a id="zh"></a>
 
-一个给 Windows 用的 [scrcpy](https://github.com/Genymobile/scrcpy) 图形启动器，**精简版**面向想自己改代码加功能的用户：只有 5 个 C# 源文件，主题系统只有 11 个基础色，点右上角调色盘循环切换四套预设主题。
+一个**面向老旧 Android / 厂商自带投屏不好用的 Windows 轻量 [scrcpy](https://github.com/Genymobile/scrcpy) 启动器**。当前是 **Lite 精简版**，面向想自己改代码加功能的用户：只有 5 个 C# 源文件，主题系统只有 11 个基础色，点右上角调色盘循环切换四套预设主题。
 
 ![界面截图](screenshot.png)
 
@@ -115,7 +115,7 @@ powershell -ExecutionPolicy Bypass -File .\build.ps1
 
 [简体中文](#zh) | English
 
-A graphical launcher for [scrcpy](https://github.com/Genymobile/scrcpy) on Windows. The **Lite edition** is aimed at users who want to read and modify the code themselves: it has only 5 C# source files, a theme system of just 11 base colors, and the palette icon in the top-right corner cycles through four preset themes.
+A **lightweight Windows [scrcpy](https://github.com/Genymobile/scrcpy) launcher for older Android phones and devices whose built-in screen casting is unreliable**. This is the **Lite edition**, aimed at users who want to read and modify the code themselves: it has only 5 C# source files, a theme system of just 11 base colors, and the palette icon in the top-right corner cycles through four preset themes.
 
 ![Screenshot](screenshot.png)
 
