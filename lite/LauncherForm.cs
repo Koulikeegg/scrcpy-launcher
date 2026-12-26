@@ -44,7 +44,7 @@ namespace ScrcpyLauncher
         string statusToken = "status.neutral";
         Color StatusColor { get { return Theme.C(statusToken); } }
         string footerOverride = null;
-        string footerNote = "免费开源项目 · 请勿收费传播或售卖";
+        string footerNote = "免费开源项目 · 倡导不收费传播或售卖";
         int statusGen = 0;
 
         bool busy = false;
