@@ -5,6 +5,7 @@ using System.IO;
 using System.Net;
 using System.Net.Sockets;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -45,6 +46,26 @@ namespace ScrcpyLauncher
         public int OpenCount;
     }
 
+    public class RemoteFileInfo
+    {
+        public string Name;
+        public long Size;
+    }
+
+    public class RemoteListing
+    {
+        public bool Ok;
+        public string Message = "";
+        public List<RemoteFileInfo> Files = new List<RemoteFileInfo>();
+    }
+
+    public class TransferOutcome
+    {
+        public bool Ok;
+        public bool Canceled;
+        public string Message = "";
+    }
+
     public static class PhoneOps
     {
         public static string ScrcpyDir = ResolveScrcpyDir();
@@ -71,6 +92,11 @@ namespace ScrcpyLauncher
 
         public static AdbResult RunAdb(string args, int timeoutMs)
         {
+            return RunAdb(args, timeoutMs, false);
+        }
+
+        public static AdbResult RunAdb(string args, int timeoutMs, bool utf8)
+        {
             AdbResult res = new AdbResult();
             try
             {
@@ -79,6 +105,11 @@ namespace ScrcpyLauncher
                 psi.CreateNoWindow = true;
                 psi.RedirectStandardOutput = true;
                 psi.RedirectStandardError = true;
+                if (utf8)
+                {
+                    psi.StandardOutputEncoding = Encoding.UTF8;
+                    psi.StandardErrorEncoding = Encoding.UTF8;
+                }
                 using (Process p = Process.Start(psi))
                 {
                     StringBuilder so = new StringBuilder();
@@ -106,6 +137,342 @@ namespace ScrcpyLauncher
                 res.Ok = false;
             }
             return res;
+        }
+
+        // Quote one argument for CreateProcess's command line.
+        static string WrapArg(string a)
+        {
+            if (a == null) return "\"\"";
+            StringBuilder sb = new StringBuilder();
+            sb.Append('"');
+            int backslashes = 0;
+            foreach (char ch in a)
+            {
+                if (ch == '\\') { backslashes++; continue; }
+                if (ch == '"')
+                {
+                    sb.Append('\\', backslashes * 2 + 1);
+                    sb.Append('"');
+                    backslashes = 0;
+                    continue;
+                }
+                if (backslashes > 0) { sb.Append('\\', backslashes); backslashes = 0; }
+                sb.Append(ch);
+            }
+            if (backslashes > 0) sb.Append('\\', backslashes * 2);
+            sb.Append('"');
+            return sb.ToString();
+        }
+
+        // Single-quote one word for the Android device's sh.
+        static string ShQuote(string s)
+        {
+            if (s == null) s = "";
+            return "'" + s.Replace("'", "'\\''") + "'";
+        }
+
+        static string AdbPrefix(string serial)
+        {
+            return "-s " + WrapArg(serial) + " ";
+        }
+
+        static string CleanAdbText(string s)
+        {
+            if (string.IsNullOrEmpty(s)) return "";
+            string t = s.Replace("\r", "\n");
+            while (t.IndexOf("\n\n") >= 0) t = t.Replace("\n\n", "\n");
+            return t.Trim();
+        }
+
+        static string PickAdbError(string text)
+        {
+            string t = CleanAdbText(text);
+            if (t.Length == 0) return "adb 操作失败";
+            string[] lines = t.Split('\n');
+            string best = "";
+            foreach (string raw in lines)
+            {
+                string line = raw.Trim();
+                if (line.Length == 0) continue;
+                if (line.StartsWith("adb:", StringComparison.OrdinalIgnoreCase) ||
+                    line.IndexOf("error", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                    line.IndexOf("failed", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                    line.IndexOf("失败", StringComparison.Ordinal) >= 0)
+                {
+                    best = line;
+                    break;
+                }
+                if (best.Length == 0) best = line;
+            }
+            if (best.Length == 0) best = lines[lines.Length - 1].Trim();
+            if (best.Length > 140) best = best.Substring(0, 140) + "…";
+            return best;
+        }
+
+        public static string FormatSize(long bytes)
+        {
+            if (bytes < 0) return "";
+            if (bytes < 1024) return bytes + " B";
+            double v = bytes / 1024.0;
+            if (v < 1024) return v.ToString("0.#") + " KB";
+            v = v / 1024.0;
+            if (v < 1024) return v.ToString("0.#") + " MB";
+            v = v / 1024.0;
+            return v.ToString("0.##") + " GB";
+        }
+
+        public static RemoteListing ListDownload(string serial)
+        {
+            RemoteListing rr = new RemoteListing();
+            if (string.IsNullOrEmpty(serial))
+            {
+                rr.Message = "没有已连接的设备";
+                return rr;
+            }
+            string cmd = "ls -lA /sdcard/Download 2>/dev/null";
+            AdbResult r = RunAdb(AdbPrefix(serial) + "shell " + WrapArg(cmd), 20000, true);
+            if (r.TimedOut)
+            {
+                rr.Message = "读取手机 Download 文件夹超时";
+                return rr;
+            }
+            if (!r.Ok)
+            {
+                rr.Message = "读取失败：" + PickAdbError(r.Text);
+                return rr;
+            }
+            Regex re = new Regex(@"^([\-dlbcps])\S*\s+\d+\s+\S+\s+\S+\s+(\d+)\s+\S+\s+\S+\s+(.+)$");
+            string[] lines = r.Out.Replace("\r", "").Split('\n');
+            foreach (string raw in lines)
+            {
+                string line = raw;
+                if (line.Length == 0) continue;
+                Match m = re.Match(line);
+                if (!m.Success) continue;
+                if (m.Groups[1].Value != "-") continue; // files only
+                string name = m.Groups[3].Value;
+                if (name.Length == 0 || name.StartsWith(".")) continue;
+                long size = 0;
+                long.TryParse(m.Groups[2].Value, out size);
+                RemoteFileInfo f = new RemoteFileInfo();
+                f.Name = name;
+                f.Size = size;
+                rr.Files.Add(f);
+            }
+            rr.Files.Sort(delegate (RemoteFileInfo a, RemoteFileInfo b)
+            {
+                return StringComparer.OrdinalIgnoreCase.Compare(a.Name, b.Name);
+            });
+            rr.Ok = true;
+            return rr;
+        }
+
+        public static long GetRemoteFileSize(string serial, string remotePath)
+        {
+            if (string.IsNullOrEmpty(serial) || string.IsNullOrEmpty(remotePath)) return -1;
+            string cmd = "stat -c %s " + ShQuote(remotePath) + " 2>/dev/null";
+            AdbResult r = RunAdb(AdbPrefix(serial) + "shell " + WrapArg(cmd), 6000, true);
+            if (!r.Ok) return -1;
+            long size;
+            if (long.TryParse(r.Out.Trim(), out size)) return size;
+            return -1;
+        }
+
+        static void RemoveRemoteQuiet(string serial, string remotePath)
+        {
+            try
+            {
+                string cmd = "rm -f " + ShQuote(remotePath);
+                RunAdb(AdbPrefix(serial) + "shell " + WrapArg(cmd), 8000, true);
+            }
+            catch { }
+        }
+
+        public static TransferOutcome PushFile(string serial, string localPath, string remoteName,
+            Action<int> onProgress, Func<bool> isCanceled)
+        {
+            TransferOutcome res = new TransferOutcome();
+            if (string.IsNullOrEmpty(serial)) { res.Message = "没有已连接的设备"; return res; }
+            if (string.IsNullOrEmpty(localPath) || !File.Exists(localPath)) { res.Message = "本地文件不存在"; return res; }
+            if (string.IsNullOrEmpty(remoteName)) { res.Message = "文件名为空"; return res; }
+            long localSize = 0;
+            try { localSize = new FileInfo(localPath).Length; } catch { }
+            string tag = Guid.NewGuid().ToString("N").Substring(0, 12);
+            string tempRemote = "/sdcard/Download/.scrcpy-xfer-" + tag + ".part";
+            string finalRemote = "/sdcard/Download/" + remoteName;
+            string args = AdbPrefix(serial) + "push " + WrapArg(localPath) + " " + WrapArg(tempRemote);
+            Process p = null;
+            StringBuilder so = new StringBuilder();
+            StringBuilder se = new StringBuilder();
+            Thread t1 = null, t2 = null;
+            try
+            {
+                ProcessStartInfo psi = new ProcessStartInfo(AdbExe, args);
+                psi.UseShellExecute = false;
+                psi.CreateNoWindow = true;
+                psi.RedirectStandardOutput = true;
+                psi.RedirectStandardError = true;
+                psi.StandardOutputEncoding = Encoding.UTF8;
+                psi.StandardErrorEncoding = Encoding.UTF8;
+                p = Process.Start(psi);
+                t1 = new Thread(delegate () { try { so.Append(p.StandardOutput.ReadToEnd()); } catch { } });
+                t2 = new Thread(delegate () { try { se.Append(p.StandardError.ReadToEnd()); } catch { } });
+                t1.IsBackground = true; t2.IsBackground = true;
+                t1.Start(); t2.Start();
+                if (onProgress != null) onProgress(0);
+                bool canceled = false;
+                int last = -1;
+                while (true)
+                {
+                    if (p.WaitForExit(220)) break;
+                    if (isCanceled != null && isCanceled())
+                    {
+                        canceled = true;
+                        try { p.Kill(); } catch { }
+                        break;
+                    }
+                    if (localSize > 0 && onProgress != null)
+                    {
+                        long cur = GetRemoteFileSize(serial, tempRemote);
+                        if (cur >= 0)
+                        {
+                            int pct = (int)(cur * 100 / localSize);
+                            if (pct > 99) pct = 99;
+                            if (pct > last) { last = pct; onProgress(pct); }
+                        }
+                    }
+                }
+                try { if (!p.HasExited) p.WaitForExit(1500); } catch { }
+                t1.Join(1200); t2.Join(1200);
+                string outText = CleanAdbText(so.ToString());
+                string errText = CleanAdbText(se.ToString());
+                int exit = -1;
+                try { exit = p.HasExited ? p.ExitCode : -1; } catch { }
+                if (canceled || (isCanceled != null && isCanceled()))
+                {
+                    RemoveRemoteQuiet(serial, tempRemote);
+                    res.Canceled = true;
+                    res.Message = "已取消";
+                    return res;
+                }
+                if (exit != 0)
+                {
+                    RemoveRemoteQuiet(serial, tempRemote);
+                    res.Message = PickAdbError(outText.Length > 0 ? outText : errText);
+                    return res;
+                }
+                string mvCmd = "mv -f " + ShQuote(tempRemote) + " " + ShQuote(finalRemote);
+                AdbResult mv = RunAdb(AdbPrefix(serial) + "shell " + WrapArg(mvCmd), 15000, true);
+                if (!mv.Ok)
+                {
+                    RemoveRemoteQuiet(serial, tempRemote);
+                    res.Message = "手机端保存失败：" + PickAdbError(mv.Text);
+                    return res;
+                }
+                if (onProgress != null) onProgress(100);
+                res.Ok = true;
+                res.Message = errText.Length > 0 ? errText : "已发送";
+                return res;
+            }
+            catch (Exception ex)
+            {
+                try { if (p != null && !p.HasExited) p.Kill(); } catch { }
+                RemoveRemoteQuiet(serial, tempRemote);
+                res.Message = ex.Message;
+                return res;
+            }
+            finally
+            {
+                try { if (p != null) p.Dispose(); } catch { }
+            }
+        }
+
+        public static TransferOutcome PullFile(string serial, string remoteName, long remoteSize,
+            string localDir, Action<int> onProgress, Func<bool> isCanceled)
+        {
+            TransferOutcome res = new TransferOutcome();
+            if (string.IsNullOrEmpty(serial)) { res.Message = "没有已连接的设备"; return res; }
+            if (string.IsNullOrEmpty(remoteName)) { res.Message = "文件名为空"; return res; }
+            if (string.IsNullOrEmpty(localDir) || !Directory.Exists(localDir)) { res.Message = "本地文件夹不存在"; return res; }
+            string remotePath = "/sdcard/Download/" + remoteName;
+            string finalPath = Path.Combine(localDir, remoteName);
+            string tag = Guid.NewGuid().ToString("N").Substring(0, 12);
+            string tempPath = finalPath + ".scrcpy-part-" + tag + ".tmp";
+            string args = AdbPrefix(serial) + "pull " + WrapArg(remotePath) + " " + WrapArg(tempPath);
+            Process p = null;
+            StringBuilder so = new StringBuilder();
+            StringBuilder se = new StringBuilder();
+            try
+            {
+                ProcessStartInfo psi = new ProcessStartInfo(AdbExe, args);
+                psi.UseShellExecute = false;
+                psi.CreateNoWindow = true;
+                psi.RedirectStandardOutput = true;
+                psi.RedirectStandardError = true;
+                psi.StandardOutputEncoding = Encoding.UTF8;
+                psi.StandardErrorEncoding = Encoding.UTF8;
+                p = Process.Start(psi);
+                Thread t1 = new Thread(delegate () { try { so.Append(p.StandardOutput.ReadToEnd()); } catch { } });
+                Thread t2 = new Thread(delegate () { try { se.Append(p.StandardError.ReadToEnd()); } catch { } });
+                t1.IsBackground = true; t2.IsBackground = true;
+                t1.Start(); t2.Start();
+                if (onProgress != null) onProgress(0);
+                bool canceled = false;
+                int last = -1;
+                while (true)
+                {
+                    if (p.WaitForExit(220)) break;
+                    if (isCanceled != null && isCanceled())
+                    {
+                        canceled = true;
+                        try { p.Kill(); } catch { }
+                        break;
+                    }
+                    if (remoteSize > 0 && onProgress != null)
+                    {
+                        long cur = 0;
+                        try { if (File.Exists(tempPath)) cur = new FileInfo(tempPath).Length; } catch { }
+                        int pct = (int)(cur * 100 / remoteSize);
+                        if (pct > 99) pct = 99;
+                        if (pct > last) { last = pct; onProgress(pct); }
+                    }
+                }
+                try { if (!p.HasExited) p.WaitForExit(1500); } catch { }
+                t1.Join(1200); t2.Join(1200);
+                int exit = -1;
+                try { exit = p.HasExited ? p.ExitCode : -1; } catch { }
+                if (canceled || (isCanceled != null && isCanceled()))
+                {
+                    try { if (File.Exists(tempPath)) File.Delete(tempPath); } catch { }
+                    res.Canceled = true;
+                    res.Message = "已取消";
+                    return res;
+                }
+                if (exit != 0 || !File.Exists(tempPath))
+                {
+                    try { if (File.Exists(tempPath)) File.Delete(tempPath); } catch { }
+                    res.Message = PickAdbError(CleanAdbText(se.ToString() + "\n" + so.ToString()));
+                    return res;
+                }
+                if (File.Exists(finalPath)) File.Replace(tempPath, finalPath, null);
+                else File.Move(tempPath, finalPath);
+                if (onProgress != null) onProgress(100);
+                res.Ok = true;
+                res.Message = CleanAdbText(se.ToString());
+                if (res.Message.Length == 0) res.Message = "已取回";
+                return res;
+            }
+            catch (Exception ex)
+            {
+                try { if (p != null && !p.HasExited) p.Kill(); } catch { }
+                try { if (File.Exists(tempPath)) File.Delete(tempPath); } catch { }
+                res.Message = ex.Message;
+                return res;
+            }
+            finally
+            {
+                try { if (p != null) p.Dispose(); } catch { }
+            }
         }
 
         public static List<AdbDevice> Devices()
