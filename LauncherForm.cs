@@ -444,7 +444,7 @@ namespace ScrcpyLauncher
                 if (addr.Length > 0)
                 {
                     bool ready = await Task.Run(() => PhoneOps.IsDevice(addr));
-                    if (!ready && !IsDisposed && !busy) await ConnectWifiAsync();
+                    if (!ready && !IsDisposed && !busy) await ConnectWifiAsync(false);
                 }
             }
         }
@@ -507,7 +507,7 @@ namespace ScrcpyLauncher
             }
         }
 
-        async Task<bool> ConnectWifiAsync()
+        async Task<bool> ConnectWifiAsync(bool interactive = true)
         {
             if (busy) return false;
             string addr = PhoneOps.NormalizeAddress(addressBox.Text);
@@ -532,14 +532,28 @@ namespace ScrcpyLauncher
             }
             catch (Exception ex) { reason = ex.Message; }
             if (IsDisposed) return false;
-            SetBusy(false);
             if (ok)
             {
+                SetBusy(false);
                 SetStatus("已连接 · " + addr, "status.success");
                 SaveSettings();
                 return true;
             }
-            SetStatus("连接失败：" + reason + "，点「探测」自动找新端口", "status.error");
+            SetStatus("连接失败，正在自检电脑/手机网络…", "status.info");
+            NetworkDiagnosis diag = null;
+            try { diag = await Task.Run(() => PhoneOps.DiagnoseWifiNetwork(addr)); }
+            catch { }
+            if (IsDisposed) return false;
+            SetBusy(false);
+            if (diag != null && !string.IsNullOrEmpty(diag.ShortHint))
+            {
+                SetStatus(diag.ShortHint, diag.Kind == "network_ok" ? "status.warn" : "status.error");
+                if (interactive) ShowNetworkDiag(diag);
+            }
+            else
+            {
+                SetStatus("连接失败：" + reason + "，点「探测」自动找新端口", "status.error");
+            }
             return false;
         }
 
@@ -561,17 +575,44 @@ namespace ScrcpyLauncher
             try { dr = await PhoneOps.DiscoverAsync(host, 30000, 61000); }
             catch (Exception ex) { err = ex.Message; }
             if (IsDisposed) return;
-            SetBusy(false);
             if (dr != null && dr.Ok)
             {
+                SetBusy(false);
                 addressBox.Text = dr.Serial;
                 SaveSettings();
                 SetStatus("已找到并连接 · " + dr.Serial, "status.success");
             }
             else
             {
-                SetStatus("没探到端口 · 请确认手机「无线调试」已开且与电脑同一 Wi-Fi", "status.error");
+                SetStatus("没探到端口，正在自检电脑/手机网络…", "status.info");
+                NetworkDiagnosis diag = null;
+                try { diag = await Task.Run(() => PhoneOps.DiagnoseWifiNetwork(addr)); }
+                catch { }
+                if (IsDisposed) return;
+                SetBusy(false);
+                if (diag != null && !string.IsNullOrEmpty(diag.ShortHint))
+                {
+                    SetStatus(diag.ShortHint, diag.Kind == "network_ok" ? "status.warn" : "status.error");
+                    ShowNetworkDiag(diag);
+                }
+                else
+                {
+                    SetStatus("没探到端口 · 请确认手机「无线调试」已开且与电脑同一 Wi-Fi", "status.error");
+                }
             }
+        }
+
+        public void ShowNetworkDiag(NetworkDiagnosis diag)
+        {
+            if (diag == null || IsDisposed) return;
+            try
+            {
+                NetworkDiagForm dlg = new NetworkDiagForm(this, diag);
+                dlg.ShowDialog(this);
+                if (IsDisposed) return;
+                ApplyTheme();
+            }
+            catch { }
         }
 
         static string QuoteArg(string a)
