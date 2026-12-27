@@ -9,7 +9,7 @@ if (-not (Test-Path -LiteralPath $csc)) {
 $out = Join-Path $dir 'ScrcpyLauncher.exe'
 $manifest = Join-Path $dir 'app.manifest'
 $icon = Join-Path $dir 'app.ico'
-$sources = @('Program.cs', 'Theme.cs', 'Controls.cs', 'PhoneOps.cs', 'LauncherForm.cs', 'ThemeEditorForm.cs', 'FileTransferForm.cs') | ForEach-Object { Join-Path $dir $_ }
+$sources = @('Program.cs', 'Theme.cs', 'Controls.cs', 'PhoneOps.cs', 'LauncherForm.cs', 'ThemeEditorForm.cs', 'FileTransferForm.cs', 'NetworkDiagForm.cs') | ForEach-Object { Join-Path $dir $_ }
 $argsList = @(
     '/nologo',
     '/target:winexe',
