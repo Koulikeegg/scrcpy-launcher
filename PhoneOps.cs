@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Net;
+using System.Net.NetworkInformation;
 using System.Net.Sockets;
 using System.Text;
 using System.Text.RegularExpressions;
@@ -64,6 +65,39 @@ namespace ScrcpyLauncher
         public bool Ok;
         public bool Canceled;
         public string Message = "";
+    }
+
+    public class PcNetInfo
+    {
+        public bool Ok;
+        public string Adapter = "";
+        public string Ip = "";
+        public int Prefix = -1;
+        public string Mask = "";
+        public string Subnet = "";
+    }
+
+    public class PhoneNetInfo
+    {
+        public bool Ok;
+        public string Serial = "";
+        public string Source = "";
+        public string Ip = "";
+        public int Prefix = -1;
+        public string Mask = "";
+        public string Subnet = "";
+    }
+
+    public class NetworkDiagnosis
+    {
+        public string Kind = "unknown";
+        public string TargetIp = "";
+        public string ShortHint = "";
+        public string Title = "网络自检";
+        public string Report = "";
+        public PcNetInfo Pc;
+        public PhoneNetInfo Phone;
+        public bool PingOk;
     }
 
     public static class PhoneOps
@@ -652,6 +686,272 @@ namespace ScrcpyLauncher
             if (open.Count == 0) dr.Message = "没有发现监听端口";
             else dr.Message = "发现 " + open.Count + " 个端口，但没有可用的无线调试端口";
             return dr;
+        }
+
+        // ---------------- network self-check ----------------
+
+        static string MaskFromPrefix(int prefix)
+        {
+            if (prefix <= 0) return "0.0.0.0";
+            if (prefix >= 32) return "255.255.255.255";
+            uint mask = 0xFFFFFFFFu << (32 - prefix);
+            byte[] b = new byte[] { (byte)(mask >> 24), (byte)(mask >> 16), (byte)(mask >> 8), (byte)mask };
+            return new IPAddress(b).ToString();
+        }
+
+        static int PrefixFromMask(IPAddress mask)
+        {
+            if (mask == null) return -1;
+            byte[] b = mask.GetAddressBytes();
+            if (b.Length != 4) return -1;
+            int bits = 0;
+            foreach (byte v in b)
+            {
+                int x = v;
+                while (x != 0)
+                {
+                    bits += (x & 1);
+                    x >>= 1;
+                }
+            }
+            return bits;
+        }
+
+        static uint IpToUInt(byte[] b)
+        {
+            return ((uint)b[0] << 24) | ((uint)b[1] << 16) | ((uint)b[2] << 8) | (uint)b[3];
+        }
+
+        static bool SameSubnet(string ipA, int prefix, string ipB)
+        {
+            IPAddress a, b;
+            if (!IPAddress.TryParse(ipA, out a) || !IPAddress.TryParse(ipB, out b)) return false;
+            byte[] ab = a.GetAddressBytes(), bb = b.GetAddressBytes();
+            if (ab.Length != 4 || bb.Length != 4) return false;
+            uint mask = prefix <= 0 ? 0u : (prefix >= 32 ? 0xFFFFFFFFu : (0xFFFFFFFFu << (32 - prefix)));
+            return (IpToUInt(ab) & mask) == (IpToUInt(bb) & mask);
+        }
+
+        static string SubnetOf(string ip, int prefix)
+        {
+            IPAddress a;
+            if (!IPAddress.TryParse(ip, out a)) return "";
+            byte[] ab = a.GetAddressBytes();
+            if (ab.Length != 4) return "";
+            uint mask = prefix <= 0 ? 0u : (prefix >= 32 ? 0xFFFFFFFFu : (0xFFFFFFFFu << (32 - prefix)));
+            uint net = IpToUInt(ab) & mask;
+            byte[] nb = new byte[] { (byte)(net >> 24), (byte)(net >> 16), (byte)(net >> 8), (byte)net };
+            return new IPAddress(nb).ToString() + "/" + prefix;
+        }
+
+        public static PcNetInfo GetPcNetInfo()
+        {
+            PcNetInfo best = new PcNetInfo();
+            int bestScore = -1;
+            NetworkInterface[] nics;
+            try { nics = NetworkInterface.GetAllNetworkInterfaces(); }
+            catch { return best; }
+            foreach (NetworkInterface ni in nics)
+            {
+                try
+                {
+                    if (ni.OperationalStatus != OperationalStatus.Up) continue;
+                    if (ni.NetworkInterfaceType == NetworkInterfaceType.Loopback ||
+                        ni.NetworkInterfaceType == NetworkInterfaceType.Tunnel) continue;
+                    IPInterfaceProperties props = ni.GetIPProperties();
+                    bool hasGateway = false;
+                    foreach (GatewayIPAddressInformation g in props.GatewayAddresses)
+                        if (g.Address != null && g.Address.AddressFamily == AddressFamily.InterNetwork && !g.Address.Equals(IPAddress.Any))
+                            hasGateway = true;
+                    int score = 0;
+                    if (ni.NetworkInterfaceType == NetworkInterfaceType.Wireless80211) score += 10;
+                    if (hasGateway) score += 3;
+                    foreach (UnicastIPAddressInformation ua in props.UnicastAddresses)
+                    {
+                        if (ua.Address == null || ua.Address.AddressFamily != AddressFamily.InterNetwork) continue;
+                        string ip = ua.Address.ToString();
+                        if (ip.StartsWith("127.") || ip.StartsWith("169.254.")) continue;
+                        int prefix = 24;
+                        try
+                        {
+                            IPAddress mask = ua.IPv4Mask;
+                            int p = PrefixFromMask(mask);
+                            if (p > 0 && p <= 32) prefix = p;
+                        }
+                        catch { }
+                        if (score > bestScore)
+                        {
+                            bestScore = score;
+                            best.Ok = true;
+                            best.Adapter = ni.Name;
+                            best.Ip = ip;
+                            best.Prefix = prefix;
+                            best.Mask = MaskFromPrefix(prefix);
+                            best.Subnet = SubnetOf(ip, prefix);
+                        }
+                    }
+                }
+                catch { }
+            }
+            return best;
+        }
+
+        public static PhoneNetInfo GetPhoneWlanInfo(string serial)
+        {
+            PhoneNetInfo ph = new PhoneNetInfo();
+            ph.Serial = serial ?? "";
+            if (string.IsNullOrEmpty(serial)) return ph;
+            ph.Source = "usb-adb";
+            AdbResult r = RunAdb(AdbPrefix(serial) + "shell " + WrapArg("ip -4 addr show wlan0"), 6000, true);
+            string text = r.Out ?? "";
+            Match m = Regex.Match(text, @"inet\s+([0-9.]+)/([0-9]{1,2})");
+            if (!m.Success && r.Ok)
+            {
+                AdbResult r2 = RunAdb(AdbPrefix(serial) + "shell " + WrapArg("ip -4 addr"), 6000, true);
+                string text2 = r2.Out ?? "";
+                foreach (string block in Regex.Split(text2, @"(?=^[0-9]+:\s)", RegexOptions.Multiline))
+                {
+                    if (block.IndexOf("wlan0", StringComparison.Ordinal) < 0) continue;
+                    m = Regex.Match(block, @"inet\s+([0-9.]+)/([0-9]{1,2})");
+                    if (m.Success) break;
+                }
+            }
+            if (!m.Success) return ph;
+            int prefix;
+            if (!int.TryParse(m.Groups[2].Value, out prefix) || prefix <= 0 || prefix > 32) return ph;
+            string ip = m.Groups[1].Value;
+            IPAddress tmp;
+            if (!IPAddress.TryParse(ip, out tmp)) return ph;
+            ph.Ok = true;
+            ph.Ip = ip;
+            ph.Prefix = prefix;
+            ph.Mask = MaskFromPrefix(prefix);
+            ph.Subnet = SubnetOf(ip, prefix);
+            return ph;
+        }
+
+        static bool PingHost(string ip, int timeoutMs)
+        {
+            try
+            {
+                using (Ping p = new Ping())
+                {
+                    PingReply reply = p.Send(ip, timeoutMs);
+                    return reply != null && reply.Status == IPStatus.Success;
+                }
+            }
+            catch { return false; }
+        }
+
+        public static NetworkDiagnosis DiagnoseWifiNetwork(string address)
+        {
+            NetworkDiagnosis d = new NetworkDiagnosis();
+            string addr = NormalizeAddress(address);
+            string host = ExtractHost(addr);
+            d.TargetIp = host ?? "";
+            d.Pc = GetPcNetInfo();
+            d.Phone = new PhoneNetInfo();
+            if (string.IsNullOrEmpty(host) || d.Pc == null || !d.Pc.Ok)
+            {
+                d.Kind = "no_pc_info";
+                d.Title = "没读到电脑当前的 Wi-Fi 地址";
+                d.ShortHint = "无线连接失败 · 没读到电脑 Wi-Fi 地址";
+                d.Report = "没有读到电脑当前活动的 IPv4 地址/掩码，无法自动对比网段。\n\n处理建议：确认电脑已连接 Wi-Fi 后重试；着急用的话直接插 USB 直连。";
+                return d;
+            }
+            string usbSerial = null;
+            try { usbSerial = FindUsbSerial(); } catch { usbSerial = null; }
+            bool usbSeen = !string.IsNullOrEmpty(usbSerial);
+            PhoneNetInfo ph = usbSeen ? GetPhoneWlanInfo(usbSerial) : null;
+            bool phoneKnown = ph != null && ph.Ok;
+            if (phoneKnown) d.Phone = ph;
+            else if (usbSeen) { d.Phone.Serial = usbSerial; d.Phone.Source = "usb-adb"; }
+            else { d.Phone.Source = "target"; d.Phone.Ip = host; }
+            d.PingOk = PingHost(host, 1200);
+            bool cross = false, same = false;
+            if (phoneKnown)
+            {
+                cross = !string.Equals(d.Pc.Subnet, ph.Subnet, StringComparison.Ordinal);
+                same = !cross;
+            }
+            else if (!usbSeen)
+            {
+                same = SameSubnet(d.Pc.Ip, d.Pc.Prefix, host);
+                cross = !same;
+            }
+            bool ipChanged = phoneKnown && !string.Equals(ph.Ip, host, StringComparison.Ordinal);
+            StringBuilder sb = new StringBuilder();
+            sb.AppendLine("电脑（" + (string.IsNullOrEmpty(d.Pc.Adapter) ? "活动网卡" : d.Pc.Adapter) + "）：" + d.Pc.Ip + "/" + d.Pc.Prefix);
+            sb.AppendLine("掩码 " + d.Pc.Mask + " · 网段 " + d.Pc.Subnet);
+            if (phoneKnown)
+            {
+                sb.AppendLine("手机（USB ADB 读取）：" + ph.Ip + "/" + ph.Prefix);
+                sb.AppendLine("掩码 " + ph.Mask + " · 网段 " + ph.Subnet);
+                if (ipChanged) sb.AppendLine("地址栏填写的是 " + host + "，和手机当前 Wi-Fi IP 不一致。");
+            }
+            else if (usbSeen)
+            {
+                sb.AppendLine("手机（USB ADB 读取）：没有读到 wlan0 的 IPv4 地址");
+            }
+            else
+            {
+                sb.AppendLine("手机：按地址栏目标 " + host + " 对比（未检测到 USB ADB，读不到手机掩码）");
+            }
+            sb.AppendLine("连通性：从电脑 ping " + host + (d.PingOk ? " 通" : " 不通"));
+            sb.AppendLine();
+
+            if (usbSeen && !phoneKnown)
+            {
+                d.Kind = "phone_wifi_off";
+                d.Title = "手机当前没有可用的 Wi-Fi 地址";
+                d.ShortHint = "手机未连 Wi-Fi 或没拿到 IP · 建议热点/USB";
+                sb.Append("判断：手机没有连上 Wi-Fi，或没有拿到 IPv4 地址。\n\n");
+                sb.Append("处理建议：先让手机连上 Wi-Fi；如果仍连不上，开手机热点让电脑连接，或直接用 USB 直连。");
+            }
+            else if (ipChanged)
+            {
+                d.Kind = "ip_changed";
+                if (cross)
+                {
+                    d.Title = "手机 IP 已变化，且当前和电脑跨子网";
+                    d.ShortHint = "手机 IP 已变：" + ph.Ip + " · 仍跨子网，建议热点/USB";
+                    sb.Append("判断：地址栏填的是旧 IP；手机当前新 IP 和电脑仍不在同一网段。\n\n");
+                    sb.Append("处理建议：把地址更新为手机当前的 IP:端口；如果新地址仍跨子网，请开手机热点让电脑连接，或直接用 USB 直连。");
+                }
+                else
+                {
+                    d.Title = "手机 IP 已变化";
+                    d.ShortHint = "手机 IP 已变：" + ph.Ip + " · 请更新地址后重试";
+                    sb.Append("判断：地址栏填的是旧 IP，手机当前 Wi-Fi IP 已经变化。\n\n");
+                    sb.Append("处理建议：把地址改成手机当前的 IP:端口后重试；端口变了也可以点「探测」重新扫描。");
+                }
+            }
+            else if (cross)
+            {
+                d.Kind = "cross_subnet";
+                d.Title = "跨子网：电脑和手机不在同一网段";
+                d.ShortHint = "跨子网/AP 隔离 · 建议开热点或 USB 直连";
+                sb.Append("判断：两边不在同一子网（或目标地址不在电脑所在网段），所以无线调试连不上；这不是启动器或端口的问题。\n\n");
+                sb.Append("处理建议：开手机热点让电脑连接后重试；或者直接用 USB 直连。");
+            }
+            else if (!d.PingOk)
+            {
+                d.Kind = "same_subnet_unreachable";
+                d.Title = "同一网段，但 ping 不通";
+                d.ShortHint = "同网段但 ping 不通 · 可能是 AP 隔离 · 建议热点/USB";
+                sb.Append("判断：两边在同一网段，但电脑 ping 不通目标地址；可能是 AP/客户端隔离、手机离线或休眠。\n\n");
+                sb.Append("处理建议：开手机热点让电脑连接后重试；或者直接用 USB 直连。");
+            }
+            else
+            {
+                d.Kind = "network_ok";
+                d.Title = "网络能通，问题在无线调试端口或授权";
+                d.ShortHint = "网络能通 · 请检查无线调试端口或手机授权弹窗";
+                sb.Append("判断：电脑能 ping 通目标地址，网络本身没有问题。\n\n");
+                sb.Append("处理建议：在手机「无线调试」页面确认开关和当前端口；可点「探测」重新扫描，或重新打开无线调试后再试。");
+            }
+            d.Report = sb.ToString().Trim();
+            return d;
         }
     }
 }
