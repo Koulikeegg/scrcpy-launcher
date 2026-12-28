@@ -51,6 +51,7 @@ namespace ScrcpyLauncher
     {
         public string Name;
         public long Size;
+        public bool IsDir;
     }
 
     public class RemoteListing
@@ -255,7 +256,23 @@ namespace ScrcpyLauncher
             return v.ToString("0.##") + " GB";
         }
 
+        public const string DownloadRoot = "/sdcard/Download";
+
+        public static string JoinRemotePath(string dir, string name)
+        {
+            string d = (dir ?? "").Trim();
+            while (d.Length > 1 && d.EndsWith("/")) d = d.Substring(0, d.Length - 1);
+            string n = name ?? "";
+            if (d.Length == 0) return n;
+            return d + "/" + n;
+        }
+
         public static RemoteListing ListDownload(string serial)
+        {
+            return ListDirectory(serial, DownloadRoot);
+        }
+
+        public static RemoteListing ListDirectory(string serial, string remoteDir)
         {
             RemoteListing rr = new RemoteListing();
             if (string.IsNullOrEmpty(serial))
@@ -263,11 +280,13 @@ namespace ScrcpyLauncher
                 rr.Message = "没有已连接的设备";
                 return rr;
             }
-            string cmd = "ls -lA /sdcard/Download 2>/dev/null";
+            string dir = string.IsNullOrEmpty(remoteDir) ? DownloadRoot : remoteDir;
+            if (!dir.StartsWith("/")) dir = "/" + dir;
+            string cmd = "ls -lA " + ShQuote(dir) + " 2>/dev/null";
             AdbResult r = RunAdb(AdbPrefix(serial) + "shell " + WrapArg(cmd), 20000, true);
             if (r.TimedOut)
             {
-                rr.Message = "读取手机 Download 文件夹超时";
+                rr.Message = "读取手机文件夹超时";
                 return rr;
             }
             if (!r.Ok)
@@ -283,7 +302,8 @@ namespace ScrcpyLauncher
                 if (line.Length == 0) continue;
                 Match m = re.Match(line);
                 if (!m.Success) continue;
-                if (m.Groups[1].Value != "-") continue; // files only
+                string kind = m.Groups[1].Value;
+                if (kind != "-" && kind != "d") continue;
                 string name = m.Groups[3].Value;
                 if (name.Length == 0 || name.StartsWith(".")) continue;
                 long size = 0;
@@ -291,10 +311,12 @@ namespace ScrcpyLauncher
                 RemoteFileInfo f = new RemoteFileInfo();
                 f.Name = name;
                 f.Size = size;
+                f.IsDir = kind == "d";
                 rr.Files.Add(f);
             }
             rr.Files.Sort(delegate (RemoteFileInfo a, RemoteFileInfo b)
             {
+                if (a.IsDir != b.IsDir) return a.IsDir ? -1 : 1;
                 return StringComparer.OrdinalIgnoreCase.Compare(a.Name, b.Name);
             });
             rr.Ok = true;
@@ -424,12 +446,18 @@ namespace ScrcpyLauncher
         public static TransferOutcome PullFile(string serial, string remoteName, long remoteSize,
             string localDir, Action<int> onProgress, Func<bool> isCanceled)
         {
+            return PullFileFrom(serial, JoinRemotePath(DownloadRoot, remoteName), remoteName, remoteSize, localDir, onProgress, isCanceled);
+        }
+
+        public static TransferOutcome PullFileFrom(string serial, string remotePath, string localName, long remoteSize,
+            string localDir, Action<int> onProgress, Func<bool> isCanceled)
+        {
             TransferOutcome res = new TransferOutcome();
             if (string.IsNullOrEmpty(serial)) { res.Message = "没有已连接的设备"; return res; }
-            if (string.IsNullOrEmpty(remoteName)) { res.Message = "文件名为空"; return res; }
+            if (string.IsNullOrEmpty(remotePath)) { res.Message = "远程路径为空"; return res; }
+            if (string.IsNullOrEmpty(localName)) { res.Message = "文件名为空"; return res; }
             if (string.IsNullOrEmpty(localDir) || !Directory.Exists(localDir)) { res.Message = "本地文件夹不存在"; return res; }
-            string remotePath = "/sdcard/Download/" + remoteName;
-            string finalPath = Path.Combine(localDir, remoteName);
+            string finalPath = Path.Combine(localDir, localName);
             string tag = Guid.NewGuid().ToString("N").Substring(0, 12);
             string tempPath = finalPath + ".scrcpy-part-" + tag + ".tmp";
             string args = AdbPrefix(serial) + "pull " + WrapArg(remotePath) + " " + WrapArg(tempPath);
@@ -500,6 +528,184 @@ namespace ScrcpyLauncher
             {
                 try { if (p != null && !p.HasExited) p.Kill(); } catch { }
                 try { if (File.Exists(tempPath)) File.Delete(tempPath); } catch { }
+                res.Message = ex.Message;
+                return res;
+            }
+            finally
+            {
+                try { if (p != null) p.Dispose(); } catch { }
+            }
+        }
+
+        static long MeasureLocalDirectory(string dir)
+        {
+            if (string.IsNullOrEmpty(dir) || !Directory.Exists(dir)) return 0;
+            long total = 0;
+            try
+            {
+                foreach (string f in Directory.GetFiles(dir, "*", SearchOption.AllDirectories))
+                {
+                    try { total += new FileInfo(f).Length; } catch { }
+                }
+            }
+            catch { }
+            return total;
+        }
+
+        static void DeleteLocalDirectoryQuiet(string dir)
+        {
+            try { if (!string.IsNullOrEmpty(dir) && Directory.Exists(dir)) Directory.Delete(dir, true); }
+            catch { }
+        }
+
+        static void CopyDirectoryRecursive(string src, string dst)
+        {
+            Directory.CreateDirectory(dst);
+            foreach (string file in Directory.GetFiles(src))
+            {
+                string target = Path.Combine(dst, Path.GetFileName(file));
+                File.Copy(file, target, true);
+            }
+            foreach (string sub in Directory.GetDirectories(src))
+                CopyDirectoryRecursive(sub, Path.Combine(dst, Path.GetFileName(sub)));
+        }
+
+        static void MeasureRemoteTree(string serial, string remoteDir, Func<bool> isCanceled, int depth,
+            string relPrefix, List<string> relDirs, ref long total, ref int files, ref int dirs, ref string error)
+        {
+            if (isCanceled != null && isCanceled()) return;
+            if (depth > 32) { if (error.Length == 0) error = "文件夹层级过深"; return; }
+            RemoteListing l = ListDirectory(serial, remoteDir);
+            if (!l.Ok) { if (error.Length == 0) error = l.Message; return; }
+            foreach (RemoteFileInfo f in l.Files)
+            {
+                if (isCanceled != null && isCanceled()) return;
+                if (f.IsDir)
+                {
+                    dirs++;
+                    string rel = relPrefix.Length == 0 ? f.Name : relPrefix + "/" + f.Name;
+                    if (relDirs != null) relDirs.Add(rel);
+                    MeasureRemoteTree(serial, JoinRemotePath(remoteDir, f.Name), isCanceled, depth + 1, rel, relDirs, ref total, ref files, ref dirs, ref error);
+                    if (error.Length > 0) return;
+                }
+                else
+                {
+                    files++;
+                    total += f.Size;
+                }
+            }
+        }
+
+        public static TransferOutcome PullFolder(string serial, string remotePath, string folderName, long totalHint,
+            string localDir, Action<int> onProgress, Func<bool> isCanceled)
+        {
+            TransferOutcome res = new TransferOutcome();
+            if (string.IsNullOrEmpty(serial)) { res.Message = "没有已连接的设备"; return res; }
+            if (string.IsNullOrEmpty(remotePath)) { res.Message = "远程路径为空"; return res; }
+            if (string.IsNullOrEmpty(folderName)) { res.Message = "文件夹名为空"; return res; }
+            if (string.IsNullOrEmpty(localDir) || !Directory.Exists(localDir)) { res.Message = "本地文件夹不存在"; return res; }
+            string finalPath = Path.Combine(localDir, folderName);
+            string tag = Guid.NewGuid().ToString("N").Substring(0, 12);
+            string tempRoot = Path.Combine(localDir, ".scrcpy-pull-" + tag + ".tmp");
+            Process p = null;
+            StringBuilder so = new StringBuilder();
+            StringBuilder se = new StringBuilder();
+            try
+            {
+                if (onProgress != null) onProgress(0);
+                long total = 0;
+                int fileCount = 0, dirCount = 0;
+                string treeError = "";
+                List<string> relDirs = new List<string>();
+                MeasureRemoteTree(serial, remotePath, isCanceled, 0, "", relDirs, ref total, ref fileCount, ref dirCount, ref treeError);
+                if (isCanceled != null && isCanceled())
+                {
+                    res.Canceled = true;
+                    res.Message = "已取消";
+                    return res;
+                }
+                if (treeError.Length > 0) { res.Message = treeError; return res; }
+                if (total <= 0 && totalHint > 0) total = totalHint;
+                string args = AdbPrefix(serial) + "pull -a " + WrapArg(remotePath) + " " + WrapArg(tempRoot);
+                ProcessStartInfo psi = new ProcessStartInfo(AdbExe, args);
+                psi.UseShellExecute = false;
+                psi.CreateNoWindow = true;
+                psi.RedirectStandardOutput = true;
+                psi.RedirectStandardError = true;
+                psi.StandardOutputEncoding = Encoding.UTF8;
+                psi.StandardErrorEncoding = Encoding.UTF8;
+                p = Process.Start(psi);
+                Thread t1 = new Thread(delegate () { try { so.Append(p.StandardOutput.ReadToEnd()); } catch { } });
+                Thread t2 = new Thread(delegate () { try { se.Append(p.StandardError.ReadToEnd()); } catch { } });
+                t1.IsBackground = true; t2.IsBackground = true;
+                t1.Start(); t2.Start();
+                bool canceled = false;
+                int last = -1;
+                while (true)
+                {
+                    if (p.WaitForExit(220)) break;
+                    if (isCanceled != null && isCanceled())
+                    {
+                        canceled = true;
+                        try { p.Kill(); } catch { }
+                        break;
+                    }
+                    if (total > 0 && onProgress != null)
+                    {
+                        long cur = MeasureLocalDirectory(tempRoot);
+                        int pct = (int)(cur * 100 / total);
+                        if (pct > 99) pct = 99;
+                        if (pct > last) { last = pct; onProgress(pct); }
+                    }
+                }
+                try { if (!p.HasExited) p.WaitForExit(1500); } catch { }
+                t1.Join(1200); t2.Join(1200);
+                int exit = -1;
+                try { exit = p.HasExited ? p.ExitCode : -1; } catch { }
+                if (canceled || (isCanceled != null && isCanceled()))
+                {
+                    DeleteLocalDirectoryQuiet(tempRoot);
+                    res.Canceled = true;
+                    res.Message = "已取消";
+                    return res;
+                }
+                if (exit != 0 || !Directory.Exists(tempRoot))
+                {
+                    DeleteLocalDirectoryQuiet(tempRoot);
+                    res.Message = PickAdbError(CleanAdbText(se.ToString() + "\n" + so.ToString()));
+                    return res;
+                }
+                // adb pull copies files but may skip empty subdirectories; recreate them locally.
+                foreach (string rel in relDirs)
+                {
+                    string localRel = rel.Replace('/', Path.DirectorySeparatorChar);
+                    Directory.CreateDirectory(Path.Combine(tempRoot, localRel));
+                }
+                if (File.Exists(finalPath))
+                {
+                    DeleteLocalDirectoryQuiet(tempRoot);
+                    res.Message = "目标位置已有同名文件：" + folderName;
+                    return res;
+                }
+                if (Directory.Exists(finalPath))
+                {
+                    // Existing folder: merge contents, overwriting same-name files and keeping extra files.
+                    CopyDirectoryRecursive(tempRoot, finalPath);
+                    DeleteLocalDirectoryQuiet(tempRoot);
+                }
+                else
+                {
+                    Directory.Move(tempRoot, finalPath);
+                }
+                if (onProgress != null) onProgress(100);
+                res.Ok = true;
+                res.Message = "已取回文件夹（" + fileCount + " 个文件）";
+                return res;
+            }
+            catch (Exception ex)
+            {
+                try { if (p != null && !p.HasExited) p.Kill(); } catch { }
+                DeleteLocalDirectoryQuiet(tempRoot);
                 res.Message = ex.Message;
                 return res;
             }
