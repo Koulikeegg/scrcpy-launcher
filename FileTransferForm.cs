@@ -9,7 +9,7 @@ using System.Windows.Forms;
 
 namespace ScrcpyLauncher
 {
-    // A lightweight self-drawn checklist of remote files (no child controls per row).
+    // A lightweight self-drawn checklist of remote files/folders (no child controls per row).
     public class RemoteFileList : Panel
     {
         public readonly List<RemoteFileInfo> Files = new List<RemoteFileInfo>();
@@ -19,6 +19,7 @@ namespace ScrcpyLauncher
         public bool Interactive = true;
         public string EmptyText = "正在读取手机 Download…";
         public event EventHandler SelectionChanged;
+        public event Action<string> FolderActivated;
 
         public RemoteFileList()
         {
@@ -92,11 +93,20 @@ namespace ScrcpyLauncher
                 int idx = IndexAt(e.Y);
                 if (idx >= 0)
                 {
-                    string name = Files[idx].Name;
-                    if (selected.Contains(name)) selected.Remove(name);
-                    else selected.Add(name);
-                    Invalidate();
-                    if (SelectionChanged != null) SelectionChanged(this, EventArgs.Empty);
+                    RemoteFileInfo item = Files[idx];
+                    bool checkboxHit = e.X >= Ui.S(4) && e.X <= Ui.S(34);
+                    if (item.IsDir && !checkboxHit)
+                    {
+                        if (FolderActivated != null) FolderActivated(item.Name);
+                    }
+                    else
+                    {
+                        string name = item.Name;
+                        if (selected.Contains(name)) selected.Remove(name);
+                        else selected.Add(name);
+                        Invalidate();
+                        if (SelectionChanged != null) SelectionChanged(this, EventArgs.Empty);
+                    }
                 }
             }
             base.OnMouseDown(e);
@@ -162,12 +172,29 @@ namespace ScrcpyLauncher
                     Draw.StrokeRound(g, new RectangleF(bx + 0.5f, by + 0.5f, box - 1, box - 1), Ui.S(4.5f), Theme.C("chip.border"), 1f);
                 }
                 float left = Ui.S(38);
+                if (f.IsDir)
+                {
+                    float icx = Ui.S(47), icy = ry + rowH / 2f;
+                    float dx = Ui.S(6.4f);
+                    using (Pen fp = new Pen(Theme.C("logo.1"), Ui.S(1.5f)))
+                    {
+                        fp.LineJoin = LineJoin.Round; fp.StartCap = LineCap.Round; fp.EndCap = LineCap.Round;
+                        using (GraphicsPath body = Draw.RoundRect(new RectangleF(icx - dx, icy - Ui.S(2.6f), dx * 2f, Ui.S(8.4f)), Ui.S(1.8f)))
+                            g.DrawPath(fp, body);
+                        g.DrawLine(fp, icx - dx + Ui.S(1f), icy - Ui.S(2.6f), icx - dx + Ui.S(1f), icy - Ui.S(4.8f));
+                        g.DrawLine(fp, icx - dx + Ui.S(1f), icy - Ui.S(4.8f), icx - Ui.S(2f), icy - Ui.S(4.8f));
+                        g.DrawLine(fp, icx - Ui.S(2f), icy - Ui.S(4.8f), icx + Ui.S(0.2f), icy - Ui.S(2.6f));
+                    }
+                    left = Ui.S(59);
+                }
                 float right = Width - Ui.S(118);
                 Color nameColor = sel ? Theme.C("chip.on_text") : Theme.C("chip.text");
                 if (Interactive && hoverIndex == i && !sel) nameColor = Theme.C("title.text");
-                PaintKit.Text(g, f.Name, sel ? Fonts.ChipBold : Fonts.Chip, nameColor,
+                if (f.IsDir && !sel) nameColor = Theme.C("title.text");
+                Font nameFont = (sel || f.IsDir) ? Fonts.ChipBold : Fonts.Chip;
+                PaintKit.Text(g, f.Name, nameFont, nameColor,
                     new RectangleF(left, ry, Math.Max(Ui.S(40), right - left), rowH), StringAlignment.Near, StringAlignment.Center);
-                PaintKit.Text(g, PhoneOps.FormatSize(f.Size), Fonts.Small, Theme.C("caption.text"),
+                PaintKit.Text(g, f.IsDir ? "文件夹 ›" : PhoneOps.FormatSize(f.Size), Fonts.Small, Theme.C("caption.text"),
                     new RectangleF(Width - Ui.S(114), ry, Ui.S(90), rowH), StringAlignment.Far, StringAlignment.Center);
             }
         }
@@ -188,13 +215,14 @@ namespace ScrcpyLauncher
         LauncherForm owner;
         int W, H;
         IconButton btnClose;
-        PillButton btnSend, btnReceive, btnRefresh, btnCancel;
+        PillButton btnSend, btnReceive, btnRefresh, btnCancel, btnUp;
         RemoteFileList list;
 
         string serial = "";
+        string currentPath = PhoneOps.DownloadRoot;
         string connText = "正在检查手机连接…";
         string connToken = "status.neutral";
-        string statusText = "就绪 · 选择文件发送，或勾选手机文件取回";
+        string statusText = "就绪 · 选择文件发送，或勾选手机文件/文件夹取回";
         string statusToken = "status.neutral";
         int progressPercent = -1;
 
@@ -262,8 +290,18 @@ namespace ScrcpyLauncher
             btnSend.Click += async delegate { await ChooseAndSendAsync(); };
             Controls.Add(btnSend);
 
+            btnUp = new PillButton("上一级", false);
+            btnUp.Bounds = new Rectangle(Ui.S(320), Ui.S(202), Ui.S(82), Ui.S(28));
+            btnUp.Click += async delegate
+            {
+                if (busy || loading || !CanGoUp) return;
+                GoUp();
+                await RefreshListAsync(true);
+            };
+            Controls.Add(btnUp);
+
             btnRefresh = new PillButton("刷新列表", false);
-            btnRefresh.Bounds = new Rectangle(Ui.S(410), Ui.S(208), Ui.S(90), Ui.S(28));
+            btnRefresh.Bounds = new Rectangle(Ui.S(410), Ui.S(202), Ui.S(90), Ui.S(28));
             btnRefresh.Click += async delegate
             {
                 if (!busy && !loading) await RefreshListAsync(true);
@@ -271,8 +309,13 @@ namespace ScrcpyLauncher
             Controls.Add(btnRefresh);
 
             list = new RemoteFileList();
-            list.Bounds = new Rectangle(Ui.S(21), Ui.S(240), Ui.S(478), Ui.S(218));
+            list.Bounds = new Rectangle(Ui.S(21), Ui.S(245), Ui.S(478), Ui.S(212));
             list.SelectionChanged += delegate { UpdateControlStates(); Invalidate(); };
+            list.FolderActivated += delegate (string folderName)
+            {
+                if (busy || loading) return;
+                OpenFolder(folderName);
+            };
             Controls.Add(list);
 
             btnReceive = new PillButton("取回所选到电脑…", true);
@@ -319,6 +362,7 @@ namespace ScrcpyLauncher
             bool idle = !busy && !loading;
             if (btnSend != null) { btnSend.Enabled = idle; btnSend.Invalidate(); }
             if (btnRefresh != null) { btnRefresh.Enabled = idle; btnRefresh.Invalidate(); }
+            if (btnUp != null) { btnUp.Enabled = idle && CanGoUp; btnUp.Invalidate(); }
             if (btnReceive != null) { btnReceive.Enabled = idle && list != null && list.SelectedCount > 0; btnReceive.Invalidate(); }
             if (btnCancel != null)
             {
@@ -340,6 +384,33 @@ namespace ScrcpyLauncher
             busy = b;
             UpdateControlStates();
             Invalidate();
+        }
+
+        bool CanGoUp
+        {
+            get
+            {
+                return currentPath != PhoneOps.DownloadRoot &&
+                       currentPath.StartsWith(PhoneOps.DownloadRoot + "/", StringComparison.Ordinal);
+            }
+        }
+
+        void GoUp()
+        {
+            if (!CanGoUp) return;
+            int slash = currentPath.LastIndexOf('/');
+            if (slash <= 0) return;
+            currentPath = currentPath.Substring(0, slash);
+            if (currentPath.Length < PhoneOps.DownloadRoot.Length) currentPath = PhoneOps.DownloadRoot;
+            list.ClearSelection();
+        }
+
+        async void OpenFolder(string folderName)
+        {
+            if (busy || loading || string.IsNullOrEmpty(folderName)) return;
+            currentPath = PhoneOps.JoinRemotePath(currentPath, folderName);
+            list.ClearSelection();
+            await RefreshListAsync(true);
         }
 
         Action<int> MakeProgressCallback()
@@ -369,7 +440,7 @@ namespace ScrcpyLauncher
             {
                 if (announce)
                 {
-                    statusText = "正在读取手机 Download 文件列表…";
+                    statusText = "正在读取手机文件夹…";
                     statusToken = "status.info";
                     progressPercent = -1;
                     Invalidate();
@@ -393,24 +464,25 @@ namespace ScrcpyLauncher
                 }
                 if (announce)
                 {
-                    connText = "正在读取手机 Download…";
+                    connText = "正在读取手机文件夹…";
                     connToken = "status.info";
-                    list.EmptyText = "正在读取手机 Download…";
+                    list.EmptyText = "正在读取手机文件夹…";
                     list.Invalidate();
                     Invalidate();
                 }
                 string useSerial = serial;
-                RemoteListing rr = await Task.Run(delegate { return PhoneOps.ListDownload(useSerial); });
+                string usePath = currentPath;
+                RemoteListing rr = await Task.Run(delegate { return PhoneOps.ListDirectory(useSerial, usePath); });
                 if (IsDisposed) return;
                 if (rr.Ok)
                 {
                     connText = "已连接 · " + serial;
                     connToken = "status.success";
-                    list.EmptyText = "Download 文件夹里没有可显示的文件";
+                    list.EmptyText = currentPath == PhoneOps.DownloadRoot ? "Download 文件夹里没有可显示的文件或文件夹" : "这个文件夹是空的";
                     list.SetFiles(rr.Files);
                     if (announce)
                     {
-                        statusText = "已读取 " + rr.Files.Count + " 个文件 · 勾选后可取回电脑";
+                        statusText = "已读取 " + rr.Files.Count + " 项 · 点文件夹进入，勾选后可取回电脑";
                         statusToken = "status.neutral";
                     }
                 }
@@ -418,7 +490,7 @@ namespace ScrcpyLauncher
                 {
                     connText = "读取失败 · " + serial;
                     connToken = "status.error";
-                    list.EmptyText = "读取手机 Download 失败";
+                    list.EmptyText = "读取手机文件夹失败";
                     list.SetFiles(new List<RemoteFileInfo>());
                     if (announce)
                     {
@@ -485,7 +557,7 @@ namespace ScrcpyLauncher
             try
             {
                 string useSerial = serial;
-                check = await Task.Run(delegate { return PhoneOps.ListDownload(useSerial); });
+                check = await Task.Run(delegate { return PhoneOps.ListDirectory(useSerial, PhoneOps.DownloadRoot); });
             }
             catch { check = null; }
             loading = false;
@@ -498,8 +570,11 @@ namespace ScrcpyLauncher
                 Invalidate();
                 return;
             }
-            list.EmptyText = "Download 文件夹里没有可显示的文件";
-            list.SetFiles(check.Files);
+            if (currentPath == PhoneOps.DownloadRoot)
+            {
+                list.EmptyText = "Download 文件夹里没有可显示的文件或文件夹";
+                list.SetFiles(check.Files);
+            }
             HashSet<string> remoteNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (RemoteFileInfo rf in check.Files) remoteNames.Add(rf.Name);
             List<string> conflicts = new List<string>();
@@ -596,7 +671,7 @@ namespace ScrcpyLauncher
             List<RemoteFileInfo> picked = list.GetSelectedFiles();
             if (picked.Count == 0)
             {
-                statusText = "请先在列表中勾选要取回的文件";
+                statusText = "请先在列表中勾选要取回的文件或文件夹";
                 statusToken = "status.warn";
                 Invalidate();
                 return;
@@ -608,6 +683,7 @@ namespace ScrcpyLauncher
                 Invalidate();
                 return;
             }
+            string basePath = currentPath;
             string dir = "";
             using (FolderBrowserDialog fbd = new FolderBrowserDialog())
             {
@@ -621,11 +697,11 @@ namespace ScrcpyLauncher
             foreach (RemoteFileInfo f in picked)
             {
                 string lp = Path.Combine(dir, f.Name);
-                if (File.Exists(lp)) conflicts.Add(f.Name);
+                if (File.Exists(lp) || Directory.Exists(lp)) conflicts.Add(f.Name);
             }
             if (conflicts.Count > 0)
             {
-                string msg = "目标文件夹中已存在以下同名文件，继续将覆盖：\n\n" +
+                string msg = "目标文件夹中已存在以下同名文件或文件夹，继续会覆盖同名文件（文件夹会合并）：\n\n" +
                     string.Join("\n", conflicts.ToArray()) + "\n\n是否继续？";
                 if (MessageBox.Show(this, msg, "确认覆盖", MessageBoxButtons.YesNo,
                     MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes)
@@ -651,12 +727,16 @@ namespace ScrcpyLauncher
                     if (cancelRequested) { canceled = true; break; }
                     RemoteFileInfo rf = picked[i];
                     progressPercent = 0;
-                    statusText = string.Format("正在取回 {0}/{1} · {2}", i + 1, total, ShortName(rf.Name));
+                    string label = (rf.IsDir ? "文件夹 " : "") + ShortName(rf.Name);
+                    statusText = string.Format("正在取回 {0}/{1} · {2}", i + 1, total, label);
                     statusToken = "status.info";
                     Invalidate();
+                    string remoteItemPath = PhoneOps.JoinRemotePath(basePath, rf.Name);
                     TransferOutcome tr = await Task.Run(delegate
                     {
-                        return PhoneOps.PullFile(serial, rf.Name, rf.Size, dir, pcb, delegate { return cancelRequested; });
+                        if (rf.IsDir)
+                            return PhoneOps.PullFolder(serial, remoteItemPath, rf.Name, rf.Size, dir, pcb, delegate { return cancelRequested; });
+                        return PhoneOps.PullFileFrom(serial, remoteItemPath, rf.Name, rf.Size, dir, pcb, delegate { return cancelRequested; });
                     });
                     if (IsDisposed) return;
                     if (tr.Ok) ok++;
@@ -677,13 +757,13 @@ namespace ScrcpyLauncher
             if (canceled || wasCancel)
             {
                 progressPercent = 0;
-                statusText = "已取消取回" + (ok > 0 ? " · 已保存 " + ok + " 个文件" : "");
+                statusText = "已取消取回" + (ok > 0 ? " · 已保存 " + ok + " 项" : "");
                 statusToken = "status.warn";
             }
             else if (fail == 0)
             {
                 progressPercent = 100;
-                statusText = "取回完成 · 成功 " + ok + " 个文件 → " + dir;
+                statusText = "取回完成 · 成功 " + ok + " 项 → " + dir;
                 statusToken = "status.success";
             }
             else if (ok > 0)
@@ -719,7 +799,7 @@ namespace ScrcpyLauncher
 
             PaintKit.Text(g, "文件传输", Fonts.Title, Theme.C("title.text"),
                 new RectangleF(Ui.S(20), Ui.S(14), Ui.S(300), Ui.S(28)), StringAlignment.Near, StringAlignment.Center);
-            PaintKit.Text(g, "电脑 ↔ 手机 · 手机目录 /sdcard/Download", Fonts.Sub, Theme.C("subtitle.text"),
+            PaintKit.Text(g, "电脑 ↔ 手机 · 浏览手机 Download 文件夹", Fonts.Sub, Theme.C("subtitle.text"),
                 new RectangleF(Ui.S(21), Ui.S(41), Ui.S(420), Ui.S(16)), StringAlignment.Near, StringAlignment.Center);
 
             // connection card
@@ -741,18 +821,20 @@ namespace ScrcpyLauncher
             PaintKit.Text(g, "可多选文件 · 保存到手机 /sdcard/Download/", Fonts.Small, Theme.C("caption.text"),
                 new RectangleF(Ui.S(230), Ui.S(158), W - Ui.S(250), Ui.S(40)), StringAlignment.Near, StringAlignment.Center);
 
-            PaintKit.Text(g, "手机 Download 文件", Fonts.Section, sectionColor,
-                new RectangleF(Ui.S(21), Ui.S(214), Ui.S(260), Ui.S(18)), StringAlignment.Near, StringAlignment.Center);
+            PaintKit.Text(g, "手机文件", Fonts.Section, sectionColor,
+                new RectangleF(Ui.S(21), Ui.S(206), Ui.S(260), Ui.S(18)), StringAlignment.Near, StringAlignment.Center);
+            PaintKit.Text(g, currentPath, Fonts.Small, Theme.C("caption.text"),
+                new RectangleF(Ui.S(23), Ui.S(224), W - Ui.S(46), Ui.S(16)), StringAlignment.Near, StringAlignment.Center);
 
             // list frame + background
-            RectangleF lr = new RectangleF(Ui.S(20), Ui.S(239), W - Ui.S(40), Ui.S(220));
+            RectangleF lr = new RectangleF(Ui.S(20), Ui.S(244), W - Ui.S(40), Ui.S(214));
             Draw.FillRound(g, lr, Ui.S(11), Draw.Blend(Theme.C("window.bg1"), Color.Black, 0.10f));
             Draw.StrokeRound(g, new RectangleF(lr.X + 0.5f, lr.Y + 0.5f, lr.Width - 1, lr.Height - 1), Ui.S(11), Theme.C("chip.border"), 1f);
 
             // selection summary
-            PaintKit.Text(g, "已选 " + list.SelectedCount + " 个 / 共 " + list.Files.Count + " 个文件", Fonts.Small, Theme.C("caption.text"),
+            PaintKit.Text(g, "已选 " + list.SelectedCount + " 项 / 共 " + list.Files.Count + " 项", Fonts.Small, Theme.C("caption.text"),
                 new RectangleF(Ui.S(23), Ui.S(466), Ui.S(250), Ui.S(18)), StringAlignment.Near, StringAlignment.Center);
-            PaintKit.Text(g, "仅显示文件 · 不含文件夹", Fonts.Small, Theme.C("caption.text"),
+            PaintKit.Text(g, "点文件夹进入 · 勾选后可下载", Fonts.Small, Theme.C("caption.text"),
                 new RectangleF(Ui.S(300), Ui.S(466), Ui.S(197), Ui.S(18)), StringAlignment.Far, StringAlignment.Center);
 
             // bottom status + progress
